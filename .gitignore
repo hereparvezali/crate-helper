@@ -3,3 +3,4 @@ lsp/target/
 **/*.rs.bk
 *.log
 .DS_Store
+extension.wasm

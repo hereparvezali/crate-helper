@@ -36,6 +36,12 @@ impl Backend {
     }
 }
 
+pub fn is_cargo_toml(uri: &Url) -> bool {
+    let path = uri.path();
+    let filename = path.rsplit('/').next().unwrap_or("");
+    filename.eq_ignore_ascii_case("Cargo.toml") || filename.to_lowercase().ends_with(".cargo.toml")
+}
+
 pub fn spawn_http_replacer(
     listener: TcpListener,
     client: Client,
@@ -187,6 +193,9 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let uri = params.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return;
+        }
         let text = params.text_document.text;
         {
             let mut docs = self.documents.write().await;
@@ -197,6 +206,9 @@ impl LanguageServer for Backend {
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return;
+        }
         if let Some(change) = params.content_changes.into_iter().last() {
             let text = change.text;
             {
@@ -209,6 +221,9 @@ impl LanguageServer for Backend {
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         let uri = params.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return;
+        }
         let text_opt = {
             let docs = self.documents.read().await;
             docs.get(&uri).cloned()
@@ -220,6 +235,9 @@ impl LanguageServer for Backend {
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let uri = params.text_document_position.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return Ok(None);
+        }
         let pos = params.text_document_position.position;
 
         let doc_text = {
@@ -397,6 +415,9 @@ impl LanguageServer for Backend {
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
         let uri = params.text_document_position_params.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return Ok(None);
+        }
         let pos = params.text_document_position_params.position;
 
         let doc_text = {
@@ -467,6 +488,9 @@ impl LanguageServer for Backend {
 
     async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
         let uri = params.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return Ok(None);
+        }
         let doc_text = {
             let docs = self.documents.read().await;
             match docs.get(&uri) {
@@ -525,6 +549,9 @@ impl LanguageServer for Backend {
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = params.text_document.uri;
+        if !is_cargo_toml(&uri) {
+            return Ok(None);
+        }
         let mut actions = Vec::new();
 
         // All 20 versions as selectable quick actions when cursor is on a dependency
@@ -579,5 +606,29 @@ impl LanguageServer for Backend {
         }
 
         Ok(Some(actions))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_cargo_toml() {
+        let cargo1 = Url::parse("file:///home/user/project/Cargo.toml").unwrap();
+        let cargo2 = Url::parse("file:///home/user/project/cargo.toml").unwrap();
+        let cargo3 = Url::parse("file:///home/user/project/sub.cargo.toml").unwrap();
+        let ext = Url::parse("file:///home/user/project/extension.toml").unwrap();
+        let py = Url::parse("file:///home/user/project/pyproject.toml").unwrap();
+        let rust_toolchain = Url::parse("file:///home/user/project/rust-toolchain.toml").unwrap();
+        let starship = Url::parse("file:///home/user/.config/starship.toml").unwrap();
+
+        assert!(is_cargo_toml(&cargo1));
+        assert!(is_cargo_toml(&cargo2));
+        assert!(is_cargo_toml(&cargo3));
+        assert!(!is_cargo_toml(&ext));
+        assert!(!is_cargo_toml(&py));
+        assert!(!is_cargo_toml(&rust_toolchain));
+        assert!(!is_cargo_toml(&starship));
     }
 }
