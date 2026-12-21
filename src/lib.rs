@@ -3,6 +3,7 @@ use zed_extension_api::LanguageServerId;
 use zed_extension_api::{self as zed, Result};
 
 const BINARY_NAME: &str = "crate-helper-lsp";
+const GITHUB_REPO: &str = "hereparvezali/crate-helper";
 
 struct CrateHelperExtension {
     cached_binary_path: Option<String>,
@@ -11,7 +12,7 @@ struct CrateHelperExtension {
 impl CrateHelperExtension {
     fn language_server_binary_path(
         &mut self,
-        _language_server_id: &LanguageServerId,
+        language_server_id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<String> {
         if let Some(path) = &self.cached_binary_path {
@@ -41,10 +42,74 @@ impl CrateHelperExtension {
             }
         }
 
-        // 3. Fallback error with clear actionable instructions
-        Err(format!(
-            "'{BINARY_NAME}' not found in PATH, ~/.cargo/bin, or ~/.local/bin. Run 'cargo install --path lsp' in the crate-helper repository or run 'make install'."
-        ))
+        // 3. Download prebuilt binary from GitHub Releases
+        zed::set_language_server_installation_status(
+            language_server_id,
+            &zed::LanguageServerInstallationStatus::CheckingForUpdate,
+        );
+
+        let release = zed::latest_github_release(
+            GITHUB_REPO,
+            zed::GithubReleaseOptions {
+                require_assets: true,
+                pre_release: false,
+            },
+        )?;
+
+        let (platform, arch) = zed::current_platform();
+        let (os_str, ext, file_type) = match platform {
+            zed::Os::Mac => ("macos", "tar.gz", zed::DownloadedFileType::GzipTar),
+            zed::Os::Linux => ("linux", "tar.gz", zed::DownloadedFileType::GzipTar),
+            zed::Os::Windows => ("windows", "zip", zed::DownloadedFileType::Zip),
+        };
+        let arch_str = match arch {
+            zed::Architecture::Aarch64 => "aarch64",
+            zed::Architecture::X8664 => "x86_64",
+            zed::Architecture::X86 => return Err("unsupported architecture: x86".into()),
+        };
+
+        let asset_name = format!("{BINARY_NAME}-{os_str}-{arch_str}.{ext}");
+        let asset = release
+            .assets
+            .iter()
+            .find(|a| a.name == asset_name)
+            .ok_or_else(|| format!("no release asset found matching '{asset_name}'"))?;
+
+        let version_dir = format!("{BINARY_NAME}-{}", release.version);
+        let bin_filename = match platform {
+            zed::Os::Windows => format!("{BINARY_NAME}.exe"),
+            _ => BINARY_NAME.to_string(),
+        };
+        let binary_path = format!("{version_dir}/{bin_filename}");
+
+        if !fs::metadata(&binary_path).is_ok_and(|stat| stat.is_file()) {
+            zed::set_language_server_installation_status(
+                language_server_id,
+                &zed::LanguageServerInstallationStatus::Downloading,
+            );
+
+            zed::download_file(&asset.download_url, &version_dir, file_type)
+                .map_err(|e| format!("failed to download {asset_name}: {e}"))?;
+
+            zed::make_file_executable(&binary_path)?;
+
+            // Clean up older downloaded versions
+            if let Ok(entries) = fs::read_dir(".") {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if let Some(name_str) = name.to_str() {
+                        if name_str.starts_with(&format!("{BINARY_NAME}-"))
+                            && name_str != version_dir
+                        {
+                            let _ = fs::remove_dir_all(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+
+        self.cached_binary_path = Some(binary_path.clone());
+        Ok(binary_path)
     }
 }
 
